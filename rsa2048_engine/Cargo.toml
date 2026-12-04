@@ -1,0 +1,11 @@
+[package]
+name = "rsa2048_engine"
+version = "0.1.0"
+edition = "2021"
+description = "RSA-2048 Fixed-Path & Verification Engine (Termux / ARM64, zero external dependencies)"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

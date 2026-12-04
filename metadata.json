@@ -1,0 +1,6 @@
+{
+  "name": "RSA-2048 Fixed-Path & Verification Engine",
+  "description": "Natiivi Termux/ARM64 Rust-ydin ja selainpohjainen verifiointikonsoli kiinteän sanaketjun RSA-2048 CRT -laskentaan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
