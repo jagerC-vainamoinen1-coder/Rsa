@@ -6,9 +6,13 @@ import wordsRs from '../../rsa2048_engine/src/words.rs?raw';
 import montgomeryRs from '../../rsa2048_engine/src/montgomery.rs?raw';
 import gateRs from '../../rsa2048_engine/src/gate.rs?raw';
 import crtRs from '../../rsa2048_engine/src/crt.rs?raw';
+import blindingRs from '../../rsa2048_engine/src/blinding.rs?raw';
 import vectorsRs from '../../rsa2048_engine/src/vectors.rs?raw';
 import verifyRs from '../../rsa2048_engine/src/verify.rs?raw';
 import reportRs from '../../rsa2048_engine/src/report.rs?raw';
+import fastC from '../../c_engine/rsa2048_fast.c?raw';
+import goMod from '../../go_orchestrator/go.mod?raw';
+import goMain from '../../go_orchestrator/main.go?raw';
 
 export interface RustSourceFile {
   path: string;
@@ -16,6 +20,27 @@ export interface RustSourceFile {
   role: string;
   content: string;
 }
+
+export const C_AND_GO_FILES: RustSourceFile[] = [
+  {
+    path: 'c_engine/rsa2048_fast.c',
+    title: 'c_engine/rsa2048_fast.c',
+    role: 'GCC/Clang C11 -moottori: __uint128_t REDC, 64B L1-kohdistus ja RDTSCP ns-mittaus',
+    content: fastC,
+  },
+  {
+    path: 'go_orchestrator/go.mod',
+    title: 'go_orchestrator/go.mod',
+    role: 'Go 1.22 -moduuli ilman ulkoisia riippuvuuksia',
+    content: goMod,
+  },
+  {
+    path: 'go_orchestrator/main.go',
+    title: 'go_orchestrator/main.go',
+    role: 'Natiivi Go-orkestraattori: sirpaloidut worker-poolit, L1–L7-tarkistus ja HTTP-rajapinta',
+    content: goMain,
+  },
+];
 
 export const RUST_CRATE_FILES: RustSourceFile[] = [
   {
@@ -47,6 +72,12 @@ export const RUST_CRATE_FILES: RustSourceFile[] = [
     title: 'src/crt.rs',
     role: 'Garnerin CRT-yhdistäminen, 1 bitin virheinjektio ja takaisinvarmistus m^e mod n',
     content: crtRs,
+  },
+  {
+    path: 'src/blinding.rs',
+    title: 'src/blinding.rs',
+    role: 'RSA-sokaistus (c*r^e mod n) ja 2048-bit binäärinen modulaarikäänteisluku',
+    content: blindingRs,
   },
   {
     path: 'src/verify.rs',
@@ -87,15 +118,15 @@ export const RUST_CRATE_FILES: RustSourceFile[] = [
 ];
 
 /**
- * Luo itsepakkautuvan Termux-asennusskriptin (.sh), joka kirjoittaa koko
- * rsa2048_engine-hakemiston levyllesi ja on heti valmis komennolle `cargo build --release`.
+ * Luo itsepakkautuvan Termux/Linux-asennusskriptin (.sh), joka kirjoittaa Rust-ytimen,
+ * C-moottorin sekä Go-orkestraattorin ja kääntää ne natiivibinääreiksi.
  */
 export function buildTermuxBundleScript(): string {
   const lines: string[] = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     '',
-    'mkdir -p rsa2048_engine/src',
+    'mkdir -p rsa2048_engine/src c_engine go_orchestrator',
     '',
   ];
 
@@ -106,7 +137,16 @@ export function buildTermuxBundleScript(): string {
     lines.push('');
   }
 
-  lines.push('echo "Luotu rsa2048_engine/. Aja seuraavaksi:"');
-  lines.push('echo "  cd rsa2048_engine && cargo test && cargo build --release"');
+  for (const file of C_AND_GO_FILES) {
+    lines.push(`cat <<'__RSA2048_EOF__' > "${file.path}"`);
+    lines.push(file.content.replace(/\n$/, ''));
+    lines.push('__RSA2048_EOF__');
+    lines.push('');
+  }
+
+  lines.push('echo "Luotu rsa2048_engine/, c_engine/ ja go_orchestrator/."');
+  lines.push('echo "  C-binääri:  gcc -O3 -march=native -pthread c_engine/rsa2048_fast.c -o c_engine/rsa2048_fast"');
+  lines.push('echo "  Go-binääri: (cd go_orchestrator && go build -ldflags=\\"-s -w\\" -o rsa2048-orch .)"');
+  lines.push('echo "  Rust:       (cd rsa2048_engine && cargo test && cargo build --release)"');
   return lines.join('\n');
 }

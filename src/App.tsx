@@ -22,6 +22,8 @@ import {
   runVerification,
 } from './engine/verify';
 import { RustCrateViewer } from './components/RustCrateViewer';
+import { NativeBinaryPanel } from './components/NativeBinaryPanel';
+import { PipelineMechanics } from './components/PipelineMechanics';
 import { SoakLatencyChart } from './components/SoakLatencyChart';
 import { WordChainInspector } from './components/WordChainInspector';
 
@@ -36,6 +38,7 @@ export default function App() {
   const [iterations, setIterations] = useState<number>(3);
   const [faultTarget, setFaultTarget] = useState<FaultTarget>('m1');
   const [faultBit, setFaultBit] = useState<number>(0);
+  const [enableBlinding, setEnableBlinding] = useState<boolean>(true);
 
   const [showCustomHex, setShowCustomHex] = useState<boolean>(false);
   const [expandedBreakpoints, setExpandedBreakpoints] = useState<Record<number, boolean>>({
@@ -141,6 +144,7 @@ export default function App() {
           soakMode,
           faultTarget,
           faultBit,
+          enableBlinding,
         },
         (done, total) => setProgress({ done, total })
       );
@@ -160,6 +164,7 @@ export default function App() {
     soakMode,
     faultTarget,
     faultBit,
+    enableBlinding,
   ]);
 
   // Suoritetaan alkuverifiointi heti sivun avautuessa
@@ -223,6 +228,12 @@ export default function App() {
               Yleiskatsaus
             </a>
             <a
+              href="#mekaniikka"
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            >
+              Mekaniikka
+            </a>
+            <a
               href="#murtumakohdat"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
@@ -238,7 +249,7 @@ export default function App() {
               href="#rust-ydin"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
-              Rust-ydin
+              Natiivi C/Go/Rust
             </a>
           </nav>
 
@@ -546,6 +557,41 @@ export default function App() {
               )}
             </div>
 
+            {/* RSA-sokaistus (sivukanavasuoja) */}
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <span className="text-xs text-slate-600 font-medium block">
+                RSA-sokaistus (sivukanavasuoja)
+              </span>
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setEnableBlinding(false)}
+                  className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    !enableBlinding
+                      ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Pois (suora c)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnableBlinding(true)}
+                  className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    enableBlinding
+                      ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Päällä (c · r^e)
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-snug">
+                Sokaistaa syötteen satunnaisella r mod n -kertoimella ennen CRT-haaroja ja
+                poistaa maskin lopussa käänteisluvulla r⁻¹ mod n.
+              </p>
+            </div>
+
             <button
               type="button"
               disabled={running}
@@ -695,6 +741,19 @@ export default function App() {
                 </div>
               </div>
             )}
+          </section>
+
+          {/* Laskentapolun mekaniikka & Vakioaikaisuus */}
+          <section id="mekaniikka" className="space-y-4 scroll-mt-20">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Kiinteän polun mekaniikka ja vakioaikaisuus
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Vaiheittainen CRT- ja sokaistuspolku sekä Dudect-tyylinen Welch t -ajoitusmittaus
+              </p>
+            </div>
+            <PipelineMechanics report={report} ctx={liveGate.ctx} />
           </section>
 
           {/* Murtumakohdat 1–5 & Testiraportti */}
@@ -863,17 +922,18 @@ export default function App() {
             <WordChainInspector trace={report?.activeTrace ?? null} ctx={liveGate.ctx} />
           </section>
 
-          {/* Rust-ydin */}
+          {/* Natiivi C-binääri, Go-orkestraattori & Rust-ydin */}
           <section id="rust-ydin" className="space-y-4 scroll-mt-20 pb-8">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Natiivi Rust-ydin ja Termux-käyttöönotto
+                Natiivi C-binääri, Go-orkestraattori ja L1–L7-tarkistus
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Koko modulaarinen Rust-projekti valmiina ARM64/Termux-käännökseen ilman ulkoisia
-                riippuvuuksia
+                GCC-käännetty C11-binääri nanosekuntilatenssin ajoon, Go-orkestraattori
+                sirpaleistettuun skaalaukseen sekä ARM64/Termux Rust -ydin
               </p>
             </div>
+            <NativeBinaryPanel />
             <RustCrateViewer />
           </section>
         </div>

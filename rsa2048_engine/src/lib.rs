@@ -5,6 +5,7 @@
 //! vakioaikaiseen Montgomery Ladder -potenssiinkorotukseen ja 5-kohtaiseen
 //! murtumakohtatestaukseen.
 
+pub mod blinding;
 pub mod crt;
 pub mod gate;
 pub mod montgomery;
@@ -28,6 +29,7 @@ mod integration_tests {
             iterations: 2,
             fault_target: FaultTarget::BranchM1,
             fault_bit: 7,
+            enable_blinding: true,
         };
         let report = run_verification(&raw, Some(expected_m), &cfg)
             .expect("Tyhjiöprofiilin verifiointi epäonnistui");
@@ -44,6 +46,7 @@ mod integration_tests {
             iterations: 2,
             fault_target: FaultTarget::BranchM2,
             fault_bit: 128,
+            enable_blinding: false,
         };
         let report = run_verification(&raw, Some(expected_m), &cfg)
             .expect("p < q -profiilin verifiointi epäonnistui");

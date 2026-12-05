@@ -16,6 +16,7 @@ type BufferKey =
   | 'h'
   | 'm'
   | 'c'
+  | 'blindedC'
   | 'p'
   | 'rModP';
 
@@ -66,6 +67,13 @@ export const WordChainInspector: React.FC<WordChainInspectorProps> = ({ trace, c
     c: {
       label: 'c (syötelohko pääkehässä)',
       words: ctx.c,
+      ring: '2048-bit · [u64; 32]',
+    },
+    blindedC: {
+      label: trace.blindedC
+        ? "blinded_c = c · r^e mod n (sokaistu syöte)"
+        : 'blinded_c (sokaistus pois — sama kuin c)',
+      words: trace.blindedC ?? ctx.c,
       ring: '2048-bit · [u64; 32]',
     },
     p: {

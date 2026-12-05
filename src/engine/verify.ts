@@ -59,13 +59,23 @@ export interface SoakMetrics {
   samplesUs: number[];
 }
 
+export interface WelchTimingMetrics {
+  samplesPerClass: number;
+  meanVacuumUs: number;
+  meanNormalUs: number;
+  tStatistic: number;
+  constantTimeOk: boolean;
+}
+
 export interface VerificationReport {
   timestampIso: string;
   profileTitle: string;
+  blindingEnabled: boolean;
   groupsRun: number[];
   gateChecks: GateCheckItem[];
   breakpoints: BreakpointResult[];
   soak: SoakMetrics;
+  welch: WelchTimingMetrics;
   totalTests: number;
   passedTests: number;
   failedTests: number;
@@ -90,6 +100,7 @@ export interface RunConfig {
   soakMode: 'full_crt' | 'sub_mod_p_ct';
   faultTarget: FaultTarget;
   faultBit: number;
+  enableBlinding: boolean;
 }
 
 export async function runVerification(
@@ -108,16 +119,40 @@ export async function runVerification(
     else if (g === 3) breakpoints.push(runBreakpoint3(ctx));
     else if (g === 4) breakpoints.push(runBreakpoint4(ctx));
     else if (g === 5)
-      breakpoints.push(runBreakpoint5(ctx, expectedMHex, cfg.faultTarget, cfg.faultBit));
+      breakpoints.push(
+        runBreakpoint5(ctx, expectedMHex, cfg.faultTarget, cfg.faultBit, cfg.enableBlinding)
+      );
   }
 
-  const cleanTrace = rsaCrtDecryptWithTrace(ctx, ctx.c, 'none', 0);
+  const cleanTrace = rsaCrtDecryptWithTrace(
+    ctx,
+    ctx.c,
+    'none',
+    0,
+    cfg.enableBlinding,
+    0x55aa_0001_cafe_baben
+  );
   const activeTrace =
     cfg.faultTarget === 'none'
       ? cleanTrace
-      : rsaCrtDecryptWithTrace(ctx, ctx.c, cfg.faultTarget, cfg.faultBit);
+      : rsaCrtDecryptWithTrace(
+          ctx,
+          ctx.c,
+          cfg.faultTarget,
+          cfg.faultBit,
+          cfg.enableBlinding,
+          0x55aa_0001_cafe_baben
+        );
 
-  const soak = await runSoakAsync(ctx, cleanTrace, cfg.iterations, cfg.soakMode, onProgress);
+  const soak = await runSoakAsync(
+    ctx,
+    cleanTrace,
+    cfg.iterations,
+    cfg.soakMode,
+    cfg.enableBlinding,
+    onProgress
+  );
+  const welch = runWelchTimingTest(ctx, 800);
 
   let totalTests = 0;
   let passedTests = 0;
@@ -131,10 +166,12 @@ export async function runVerification(
   return {
     timestampIso: new Date().toISOString(),
     profileTitle: cfg.profileTitle,
+    blindingEnabled: cfg.enableBlinding,
     groupsRun: [...cfg.groups],
     gateChecks,
     breakpoints,
     soak,
+    welch,
     totalTests,
     passedTests,
     failedTests: totalTests - passedTests,
@@ -353,18 +390,28 @@ function runBreakpoint5(
   ctx: ValidatedRsaContext,
   expectedMHex: string | null,
   faultTarget: FaultTarget,
-  faultBit: number
+  faultBit: number,
+  enableBlinding: boolean
 ): BreakpointResult {
   const t0 = performance.now();
   const checks: CheckDetail[] = [];
 
-  const clean = rsaCrtDecryptWithTrace(ctx, ctx.c, 'none', 0);
+  const clean = rsaCrtDecryptWithTrace(
+    ctx,
+    ctx.c,
+    'none',
+    0,
+    enableBlinding,
+    0x55aa_0001_cafe_baben
+  );
   const expectedOk =
     expectedMHex === null ? true : ctEq(clean.m, hexToWords(expectedMHex, 32)) === 1n;
   checks.push({
-    name: 'Puhdas CRT-purku ja takaisinvarmistus (m^e mod n == c)',
+    name: enableBlinding
+      ? 'Sokaistu CRT-purku (c*r^e mod n) ja takaisinvarmistus'
+      : 'Puhdas CRT-purku ja takaisinvarmistus (m^e mod n == c)',
     passed: clean.forwardOk && expectedOk,
-    observation: `forward_ok=${clean.forwardOk}, borrow=${clean.borrow}, mask=0x${clean.mask.toString(16).padStart(16, '0')}, odotettu m=${expectedOk}`,
+    observation: `forward_ok=${clean.forwardOk}, blinding=${clean.blindingEnabled}, borrow=${clean.borrow}, mask=0x${clean.mask.toString(16).padStart(16, '0')}, odotettu m=${expectedOk}`,
   });
 
   const zero32 = new BigUint64Array(32);
@@ -420,6 +467,7 @@ async function runSoakAsync(
   cleanTrace: CrtExecutionTrace,
   iterations: number,
   mode: 'full_crt' | 'sub_mod_p_ct',
+  enableBlinding: boolean,
   onProgress?: (done: number, total: number) => void
 ): Promise<SoakMetrics> {
   const iters = Math.max(1, iterations);
@@ -443,7 +491,14 @@ async function runSoakAsync(
   } else {
     for (let i = 0; i < iters; i++) {
       const t0 = performance.now();
-      const tr = rsaCrtDecryptWithTrace(ctx, ctx.c, 'none', 0);
+      const tr = rsaCrtDecryptWithTrace(
+        ctx,
+        ctx.c,
+        'none',
+        0,
+        enableBlinding,
+        0x9e37_79b9_0000_0001n + BigInt(i)
+      );
       const dt = (performance.now() - t0) * 1000;
       samplesUs.push(dt);
       if (!tr.forwardOk) anomalies++;
@@ -480,12 +535,64 @@ async function runSoakAsync(
   };
 }
 
+function runWelchTimingTest(
+  ctx: ValidatedRsaContext,
+  samplesPerClass: number
+): WelchTimingMetrics {
+  const one = oneWords(16);
+  const pMinus1 = subN(ctx.p, one).out;
+  const vacTimes: number[] = [];
+  const normTimes: number[] = [];
+
+  for (let i = 0; i < samplesPerClass; i++) {
+    if (i % 2 === 0) {
+      const t0 = performance.now();
+      subModCtTraced(one, pMinus1, ctx.p);
+      vacTimes.push((performance.now() - t0) * 1000);
+
+      const t1 = performance.now();
+      subModCtTraced(pMinus1, one, ctx.p);
+      normTimes.push((performance.now() - t1) * 1000);
+    } else {
+      const t1 = performance.now();
+      subModCtTraced(pMinus1, one, ctx.p);
+      normTimes.push((performance.now() - t1) * 1000);
+
+      const t0 = performance.now();
+      subModCtTraced(one, pMinus1, ctx.p);
+      vacTimes.push((performance.now() - t0) * 1000);
+    }
+  }
+
+  const calcStats = (arr: number[]) => {
+    const n = arr.length;
+    const mean = arr.reduce((a, b) => a + b, 0) / n;
+    const variance =
+      arr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, n - 1);
+    return { mean, variance };
+  };
+
+  const v = calcStats(vacTimes);
+  const norm = calcStats(normTimes);
+  const denom = Math.sqrt(v.variance / samplesPerClass + norm.variance / samplesPerClass);
+  const tStatistic = denom > 1e-12 ? (v.mean - norm.mean) / denom : 0;
+
+  return {
+    samplesPerClass,
+    meanVacuumUs: v.mean,
+    meanNormalUs: norm.mean,
+    tStatistic,
+    constantTimeOk: Math.abs(tStatistic) < 4.5,
+  };
+}
+
 export function reportToFinnishMarkdown(report: VerificationReport): string {
   const lines: string[] = [];
   lines.push('# RSA-2048 Fixed-Path & Verification Engine — Testiraportti');
   lines.push('');
   lines.push(`- **Aikaleima**: ${report.timestampIso}`);
   lines.push(`- **Profiili**: ${report.profileTitle}`);
+  lines.push(`- **RSA-sokaistus**: ${report.blindingEnabled ? 'Päällä (c*r^e mod n)' : 'Pois'}`);
   lines.push(`- **Ajetut testiryhmät**: ${report.groupsRun.join(', ')}`);
   lines.push(
     `- **Läpäistyt testit**: ${report.passedTests} / ${report.totalTests} (Hylätyt: ${report.failedTests})`
@@ -516,6 +623,13 @@ export function reportToFinnishMarkdown(report: VerificationReport): string {
   lines.push(`- **P95**: ${report.soak.p95Us.toFixed(2)} µs`);
   lines.push(`- **Min / Max**: ${report.soak.minUs.toFixed(2)} µs / ${report.soak.maxUs.toFixed(2)} µs`);
   lines.push(`- **Kehäpoikkeamat**: ${report.soak.anomalies}`);
+  lines.push('');
+  lines.push('## Vakioaikaisuuden Welch t -testi (sub_mod_p_ct)');
+  lines.push(`- **Näytteet/luokka**: ${report.welch.samplesPerClass}`);
+  lines.push(`- **Keskiarvo (tyhjiöpolku m1 < m2)**: ${report.welch.meanVacuumUs.toFixed(3)} µs`);
+  lines.push(`- **Keskiarvo (normaalipolku m1 >= m2)**: ${report.welch.meanNormalUs.toFixed(3)} µs`);
+  lines.push(`- **Welch t-arvo**: ${report.welch.tStatistic.toFixed(3)} (raja |t| < 4.5)`);
+  lines.push(`- **Tila**: ${report.welch.constantTimeOk ? 'VAKIOAIKAINEN' : 'POIKKEAMA'}`);
   return lines.join('\n');
 }
 
@@ -523,6 +637,7 @@ export function reportToExportJson(report: VerificationReport): string {
   const payload = {
     timestampIso: report.timestampIso,
     profile: report.profileTitle,
+    blindingEnabled: report.blindingEnabled,
     groupsRun: report.groupsRun,
     totalTests: report.totalTests,
     passedTests: report.passedTests,
@@ -541,8 +656,16 @@ export function reportToExportJson(report: VerificationReport): string {
       maxUs: Number(report.soak.maxUs.toFixed(3)),
       anomalies: report.soak.anomalies,
     },
+    welchTiming: {
+      samplesPerClass: report.welch.samplesPerClass,
+      meanVacuumUs: Number(report.welch.meanVacuumUs.toFixed(3)),
+      meanNormalUs: Number(report.welch.meanNormalUs.toFixed(3)),
+      tStatistic: Number(report.welch.tStatistic.toFixed(4)),
+      constantTimeOk: report.welch.constantTimeOk,
+    },
     montgomerySummary: report.montgomerySummary,
     crtTraceSummary: {
+      blindingEnabled: report.activeTrace.blindingEnabled,
       borrow: Number(report.activeTrace.borrow),
       maskHex: '0x' + report.activeTrace.mask.toString(16).padStart(16, '0'),
       faultTarget: report.activeTrace.faultTarget,

@@ -2,6 +2,7 @@
  * Garnerin CRT-yhdistäminen, 1 bitin virheinjektio sekä takaisinvarmistus (m^e mod n == c).
  */
 
+import { blindCiphertext, generateBlindingPair, unblindPlaintext } from './blinding';
 import { ValidatedRsaContext, validateCiphertextBounds } from './gate';
 import {
   Words1024,
@@ -35,6 +36,8 @@ export interface CrtExecutionTrace {
   m: Words2048;
   forwardCheckC: Words2048;
   forwardOk: boolean;
+  blindingEnabled: boolean;
+  blindedC: Words2048 | null;
 }
 
 export function flipBit1024(words: Words1024, bitIdx: number): Words1024 {
@@ -77,15 +80,25 @@ export function rsaCrtDecryptWithTrace(
   ctx: ValidatedRsaContext,
   c: Words2048,
   faultTarget: FaultTarget,
-  faultBit: number
+  faultBit: number,
+  enableBlinding = false,
+  blindingSeed?: bigint
 ): CrtExecutionTrace {
   if (!validateCiphertextBounds(c, ctx.n)) {
     throw new Error('Syötelohko c on pääkehän Z/nZ ulkopuolella (c >= n)');
   }
 
+  const blindingPair = enableBlinding ? generateBlindingPair(ctx, blindingSeed) : null;
+  if (enableBlinding && !blindingPair) {
+    throw new Error('RSA-sokaistusparin generointi epäonnistui');
+  }
+
+  const blindedC = blindingPair ? blindCiphertext(ctx, c, blindingPair) : null;
+  const effectiveC = blindedC ?? c;
+
   // 1. Redusointi alikehiin Z/pZ ja Z/qZ
-  const cModP = modReduceWide(c, ctx.p);
-  const cModQ = modReduceWide(c, ctx.q);
+  const cModP = modReduceWide(effectiveC, ctx.p);
+  const cModQ = modReduceWide(effectiveC, ctx.q);
 
   // 2. Vakioaikainen Montgomery Ladder CRT-haaroissa
   const m1Clean = ctx.ringP.montPowLadder(cModP, ctx.dp);
@@ -113,13 +126,16 @@ export function rsaCrtDecryptWithTrace(
   const diffMont = ctx.ringP.toMont(diffFilled);
   const h = ctx.ringP.fromMont(ctx.ringP.montMul(qInvMont, diffMont));
 
-  // 6. Garnerin yhdistäminen pääkehään Z/nZ: m = m2 + h * q
+  // 6. Garnerin yhdistäminen pääkehään Z/nZ: m' = m2 + h * q
   const hq = mulWide(h, ctx.q);
   const m2Ext = new BigUint64Array(32);
   m2Ext.set(m2Effective, 0);
-  const { out: m } = addN(m2Ext, hq);
+  const { out: mRaw } = addN(m2Ext, hq);
 
-  // 7. Takaisinvarmistus: m^e mod n == c
+  // 7. Sokaistuksen poisto: m = (m' * r^(-1)) mod n
+  const m = blindingPair ? unblindPlaintext(ctx, mRaw, blindingPair) : mRaw;
+
+  // 8. Takaisinvarmistus: m^e mod n == c
   const forwardCheckC = modPowPublic2048(ctx, m);
   const forwardOk = ctEq(forwardCheckC, c) === 1n;
 
@@ -140,5 +156,7 @@ export function rsaCrtDecryptWithTrace(
     m,
     forwardCheckC,
     forwardOk,
+    blindingEnabled: enableBlinding,
+    blindedC,
   };
 }

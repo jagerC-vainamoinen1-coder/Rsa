@@ -33,14 +33,26 @@ pub struct SoakMetrics {
     pub anomalies: usize,
 }
 
+/// Vakioaikaisuuden Welch t -tilastomittaus (tyhjiöpolku vs. normaali polku).
+#[derive(Debug, Clone)]
+pub struct WelchTimingMetrics {
+    pub samples_per_class: usize,
+    pub mean_vacuum_ns: f64,
+    pub mean_normal_ns: f64,
+    pub t_statistic: f64,
+    pub constant_time_ok: bool,
+}
+
 /// Kokonaisvaltainen verifiointiraportti.
 #[derive(Debug, Clone)]
 pub struct VerificationReport {
     pub profile_title: String,
+    pub blinding_enabled: bool,
     pub groups_run: Vec<u8>,
     pub gate_checks: Vec<GateCheckItem>,
     pub breakpoints: Vec<BreakpointResult>,
     pub soak: SoakMetrics,
+    pub welch: WelchTimingMetrics,
     pub total_tests: usize,
     pub passed_tests: usize,
     pub failed_tests: usize,
@@ -55,6 +67,10 @@ impl VerificationReport {
         out.push_str("  RSA-2048 FIXED-PATH & VERIFICATION ENGINE — TESTIRAPORTTI\n");
         out.push_str("========================================================================\n");
         out.push_str(&format!("Profiili:         {}\n", self.profile_title));
+        out.push_str(&format!(
+            "RSA-sokaistus:    {}\n",
+            if self.blinding_enabled { "Päällä (c*r^e mod n)" } else { "Pois" }
+        ));
         out.push_str(&format!(
             "Ajetut ryhmät:    {:?}\n",
             self.groups_run
@@ -98,6 +114,16 @@ impl VerificationReport {
             self.soak.min_us, self.soak.max_us
         ));
         out.push_str(&format!("  Kehäpoikkeamat:   {}\n", self.soak.anomalies));
+
+        out.push_str("\n[ VAKIOAIKAISUUDEN WELCH T-TESTI (sub_mod_p_ct) ]\n");
+        out.push_str(&format!("  Näytteet/luokka:  {}\n", self.welch.samples_per_class));
+        out.push_str(&format!("  Keskiarvo (tyhj): {:.2} ns\n", self.welch.mean_vacuum_ns));
+        out.push_str(&format!("  Keskiarvo (norm): {:.2} ns\n", self.welch.mean_normal_ns));
+        out.push_str(&format!(
+            "  Welch t-arvo:     {:.3} (raja |t| < 4.5 -> {})\n",
+            self.welch.t_statistic,
+            if self.welch.constant_time_ok { "VAKIOAIKAINEN" } else { "POIKKEAMA" }
+        ));
         out.push_str("========================================================================\n");
         out
     }
@@ -107,6 +133,7 @@ impl VerificationReport {
         let mut s = String::new();
         s.push_str("{\n");
         s.push_str(&format!("  \"profile\": \"{}\",\n", escape_json(&self.profile_title)));
+        s.push_str(&format!("  \"blindingEnabled\": {},\n", self.blinding_enabled));
         s.push_str(&format!("  \"groupsRun\": {:?},\n", self.groups_run));
         s.push_str(&format!("  \"totalTests\": {},\n", self.total_tests));
         s.push_str(&format!("  \"passedTests\": {},\n", self.passed_tests));
@@ -160,6 +187,14 @@ impl VerificationReport {
         s.push_str(&format!("    \"minUs\": {:.3},\n", self.soak.min_us));
         s.push_str(&format!("    \"maxUs\": {:.3},\n", self.soak.max_us));
         s.push_str(&format!("    \"anomalies\": {}\n", self.soak.anomalies));
+        s.push_str("  },\n");
+
+        s.push_str("  \"welchTiming\": {\n");
+        s.push_str(&format!("    \"samplesPerClass\": {},\n", self.welch.samples_per_class));
+        s.push_str(&format!("    \"meanVacuumNs\": {:.3},\n", self.welch.mean_vacuum_ns));
+        s.push_str(&format!("    \"meanNormalNs\": {:.3},\n", self.welch.mean_normal_ns));
+        s.push_str(&format!("    \"tStatistic\": {:.4},\n", self.welch.t_statistic));
+        s.push_str(&format!("    \"constantTimeOk\": {}\n", self.welch.constant_time_ok));
         s.push_str("  }\n");
         s.push_str("}\n");
         s

@@ -46,6 +46,8 @@ pub struct CrtExecutionTrace {
     pub m: Words2048,
     pub forward_check_c: Words2048,
     pub forward_ok: bool,
+    pub blinding_enabled: bool,
+    pub blinded_c: Option<Words2048>,
 }
 
 /// CRT-suorituksen virhetyypit.
@@ -53,6 +55,7 @@ pub struct CrtExecutionTrace {
 pub enum CrtError {
     InputOutOfRingBounds,
     FaultBitOutOfRange(usize),
+    BlindingSetupFailed,
 }
 
 impl fmt::Display for CrtError {
@@ -63,6 +66,9 @@ impl fmt::Display for CrtError {
             }
             CrtError::FaultBitOutOfRange(bit) => {
                 write!(f, "Virheinjektion bitti-indeksi {} ylittää 1023", bit)
+            }
+            CrtError::BlindingSetupFailed => {
+                write!(f, "RSA-sokaistusparin generointi epäonnistui")
             }
         }
     }
@@ -116,6 +122,18 @@ pub fn rsa_crt_decrypt_with_trace(
     fault_target: FaultTarget,
     fault_bit: usize,
 ) -> Result<CrtExecutionTrace, CrtError> {
+    rsa_crt_decrypt_with_options(ctx, c, fault_target, fault_bit, false, None)
+}
+
+/// Suorittaa RSA-2048 CRT -laskennan valinnaisella RSA-sokaistuksella (`c' = c*r^e mod n`).
+pub fn rsa_crt_decrypt_with_options(
+    ctx: &ValidatedRsaContext,
+    c: &Words2048,
+    fault_target: FaultTarget,
+    fault_bit: usize,
+    enable_blinding: bool,
+    blinding_seed: Option<u64>,
+) -> Result<CrtExecutionTrace, CrtError> {
     if !validate_ciphertext_bounds(c, &ctx.n) {
         return Err(CrtError::InputOutOfRingBounds);
     }
@@ -123,9 +141,26 @@ pub fn rsa_crt_decrypt_with_trace(
         return Err(CrtError::FaultBitOutOfRange(fault_bit));
     }
 
-    // 1. Redusoidaan julkinen syötelohko c CRT-alikehiin Z/pZ ja Z/qZ
-    let c_mod_p = mod_reduce_wide::<32, 16>(c, &ctx.p);
-    let c_mod_q = mod_reduce_wide::<32, 16>(c, &ctx.q);
+    let blinding_pair = if enable_blinding {
+        Some(
+            crate::blinding::generate_blinding_pair(ctx, blinding_seed)
+                .ok_or(CrtError::BlindingSetupFailed)?,
+        )
+    } else {
+        None
+    };
+
+    let (effective_c, blinded_c) = match &blinding_pair {
+        Some(pair) => {
+            let bc = crate::blinding::blind_ciphertext(ctx, c, pair);
+            (bc, Some(bc))
+        }
+        None => (*c, None),
+    };
+
+    // 1. Redusoidaan syötelohko CRT-alikehiin Z/pZ ja Z/qZ
+    let c_mod_p = mod_reduce_wide::<32, 16>(&effective_c, &ctx.p);
+    let c_mod_q = mod_reduce_wide::<32, 16>(&effective_c, &ctx.q);
 
     // 2. Vakioaikainen haaralaskenta Montgomery Ladderilla
     let m1_clean = ctx.ring_p.mont_pow_ladder(&c_mod_p, &ctx.dp);
@@ -139,7 +174,6 @@ pub fn rsa_crt_decrypt_with_trace(
     };
 
     // 4. Vakioaikainen "tyhjiön" täyttö: diff_filled = (m1 - m2) mod p
-    // Jos q > p ja m2 >= p, redusoidaan m2 kehään Z/pZ ennen vakioaikaista erotusta.
     let m2_mod_p = mod_reduce_wide::<16, 16>(&m2_effective, &ctx.p);
     let (diff_filled, diff_raw, borrow, mask) =
         sub_mod_ct_traced(&m1_effective, &m2_mod_p, &ctx.p);
@@ -150,13 +184,19 @@ pub fn rsa_crt_decrypt_with_trace(
     let h_mont = ctx.ring_p.mont_mul(&q_inv_mont, &diff_mont);
     let h = ctx.ring_p.from_mont(&h_mont);
 
-    // 6. Garnerin yhdistäminen pääkehään Z/nZ: m = m2 + h * q
+    // 6. Garnerin yhdistäminen pääkehään Z/nZ: m' = m2 + h * q
     let hq = mul_1024_to_2048(&h, &ctx.q);
     let mut m2_ext = [0u64; 32];
     m2_ext[..16].copy_from_slice(&m2_effective);
-    let (m, _carry) = add_n(&m2_ext, &hq);
+    let (m_raw, _carry) = add_n(&m2_ext, &hq);
 
-    // 7. Takaisinvarmistus: m^e mod n == c
+    // 7. Sokaistuksen purku jos aktiivinen: m = (m' * r^(-1)) mod n
+    let m = match &blinding_pair {
+        Some(pair) => crate::blinding::unblind_plaintext(ctx, &m_raw, pair),
+        None => m_raw,
+    };
+
+    // 8. Takaisinvarmistus: m^e mod n == c
     let forward_check_c = mod_pow_public_2048(ctx, &m);
     let forward_ok = ct_eq(&forward_check_c, c) == 1;
 
@@ -177,5 +217,7 @@ pub fn rsa_crt_decrypt_with_trace(
         m,
         forward_check_c,
         forward_ok,
+        blinding_enabled: enable_blinding,
+        blinded_c,
     })
 }

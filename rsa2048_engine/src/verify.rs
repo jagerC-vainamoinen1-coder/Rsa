@@ -3,12 +3,14 @@
 
 use std::time::Instant;
 
-use crate::crt::{mod_pow_public_2048, rsa_crt_decrypt_with_trace, FaultTarget};
+use crate::crt::{
+    mod_pow_public_2048, rsa_crt_decrypt_with_options, rsa_crt_decrypt_with_trace, FaultTarget,
+};
 use crate::gate::{validate_and_couple, validate_ciphertext_bounds, GateCheckItem, RawHexParams, ValidatedRsaContext};
-use crate::report::{BreakpointResult, CheckDetail, SoakMetrics, VerificationReport};
+use crate::report::{BreakpointResult, CheckDetail, SoakMetrics, VerificationReport, WelchTimingMetrics};
 use crate::words::{
-    add_n, bytes_be_to_words, ct_eq, hex_to_words, mod_reduce_wide, sub_mod_ct_traced, sub_n,
-    words_to_bytes_be, words_to_hex, Words1024, Words2048,
+    add_n, bytes_be_to_words, ct_eq, hex_to_words, mod_reduce_wide, sub_mod_ct_traced, sub_mod_p_ct,
+    sub_n, words_to_bytes_be, words_to_hex, Words1024, Words2048,
 };
 
 /// Testiajon ohjausasetukset.
@@ -19,6 +21,7 @@ pub struct RunConfig {
     pub iterations: usize,
     pub fault_target: FaultTarget,
     pub fault_bit: usize,
+    pub enable_blinding: bool,
 }
 
 /// Suorittaa valitut murtumakohdat (1–5) ja soak-ajon sekä palauttaa jäsennetyn raportin.
@@ -37,12 +40,19 @@ pub fn run_verification(
             2 => breakpoints.push(run_breakpoint_2(&ctx)),
             3 => breakpoints.push(run_breakpoint_3(&ctx)),
             4 => breakpoints.push(run_breakpoint_4(&ctx)),
-            5 => breakpoints.push(run_breakpoint_5(&ctx, expected_m_hex, cfg.fault_target, cfg.fault_bit)),
+            5 => breakpoints.push(run_breakpoint_5(
+                &ctx,
+                expected_m_hex,
+                cfg.fault_target,
+                cfg.fault_bit,
+                cfg.enable_blinding,
+            )),
             other => return Err(format!("Tuntematon testiryhmä: {} (sallitut 1..5)", other)),
         }
     }
 
-    let soak = run_soak(&ctx, cfg.iterations);
+    let soak = run_soak(&ctx, cfg.iterations, cfg.enable_blinding);
+    let welch = run_welch_timing_test(&ctx, 1000);
 
     let mut total_tests = 0usize;
     let mut passed_tests = 0usize;
@@ -58,10 +68,12 @@ pub fn run_verification(
 
     Ok(VerificationReport {
         profile_title: cfg.profile_title.clone(),
+        blinding_enabled: cfg.enable_blinding,
         groups_run: cfg.groups.clone(),
         gate_checks,
         breakpoints,
         soak,
+        welch,
         total_tests,
         passed_tests,
         failed_tests,
@@ -311,12 +323,20 @@ fn run_breakpoint_5(
     expected_m_hex: Option<&str>,
     fault_target: FaultTarget,
     fault_bit: usize,
+    enable_blinding: bool,
 ) -> BreakpointResult {
     let t0 = Instant::now();
     let mut checks = Vec::new();
 
-    // 1. Pääsyötteen c puhdas CRT-laskenta ja takaisinvarmistus
-    match rsa_crt_decrypt_with_trace(ctx, &ctx.c, FaultTarget::None, 0) {
+    // 1. Pääsyötteen c puhdas CRT-laskenta (valinnaisella RSA-sokaistuksella) ja takaisinvarmistus
+    match rsa_crt_decrypt_with_options(
+        ctx,
+        &ctx.c,
+        FaultTarget::None,
+        0,
+        enable_blinding,
+        Some(0x55aa_0001_cafe_babe),
+    ) {
         Ok(trace) => {
             let expected_ok = match expected_m_hex {
                 Some(h) => hex_to_words::<32>(h)
@@ -325,11 +345,15 @@ fn run_breakpoint_5(
                 None => true,
             };
             checks.push(CheckDetail {
-                name: "Puhdas CRT-purku ja takaisinvarmistus (m^e mod n == c)".to_string(),
+                name: if enable_blinding {
+                    "Sokaistu CRT-purku (c*r^e mod n) ja takaisinvarmistus".to_string()
+                } else {
+                    "Puhdas CRT-purku ja takaisinvarmistus (m^e mod n == c)".to_string()
+                },
                 passed: trace.forward_ok && expected_ok,
                 observation: format!(
-                    "forward_ok={}, borrow={}, mask=0x{:016x}, odotettu m täsmää={}",
-                    trace.forward_ok, trace.borrow, trace.mask, expected_ok
+                    "forward_ok={}, blinding={}, borrow={}, mask=0x{:016x}, odotettu m={}",
+                    trace.forward_ok, trace.blinding_enabled, trace.borrow, trace.mask, expected_ok
                 ),
             });
         }
@@ -422,16 +446,28 @@ fn run_breakpoint_5(
     }
 }
 
-/// Suorittaa N iteraation toisto-/soak-mittauksen täydelle CRT-ketjulle ja vakioaikaiselle täytölle.
-fn run_soak(ctx: &ValidatedRsaContext, iterations: usize) -> SoakMetrics {
+/// Suorittaa N iteraation toisto-/soak-mittauksen täydelle CRT-ketjulle.
+fn run_soak(ctx: &ValidatedRsaContext, iterations: usize, enable_blinding: bool) -> SoakMetrics {
     let iters = iterations.max(1);
     let mut samples_us = Vec::with_capacity(iters);
     let mut anomalies = 0usize;
     let start_all = Instant::now();
 
-    for _ in 0..iters {
+    for idx in 0..iters {
         let t = Instant::now();
-        match rsa_crt_decrypt_with_trace(ctx, &ctx.c, FaultTarget::None, 0) {
+        let res = if enable_blinding {
+            rsa_crt_decrypt_with_options(
+                ctx,
+                &ctx.c,
+                FaultTarget::None,
+                0,
+                true,
+                Some(0x9e37_79b9_0000_0001u64.wrapping_add(idx as u64)),
+            )
+        } else {
+            rsa_crt_decrypt_with_trace(ctx, &ctx.c, FaultTarget::None, 0)
+        };
+        match res {
             Ok(tr) => {
                 if !tr.forward_ok {
                     anomalies += 1;
@@ -465,4 +501,86 @@ fn run_soak(ctx: &ValidatedRsaContext, iterations: usize) -> SoakMetrics {
         max_us: *samples_us.last().unwrap_or(&0.0),
         anomalies,
     }
+}
+
+/// Dudect-tyylinen Welch t -testi vakioaikaiselle `sub_mod_p_ct`-erotustäytölle:
+/// vertaa lomitetusti tyhjiöpolkua (m1 < m2) ja normaalia polkua (m1 >= m2).
+fn run_welch_timing_test(ctx: &ValidatedRsaContext, samples_per_class: usize) -> WelchTimingMetrics {
+    let mut one = [0u64; 16];
+    one[0] = 1;
+    let (p_m1, _) = sub_n(&ctx.p, &one);
+
+    let mut vac_times = Vec::with_capacity(samples_per_class);
+    let mut norm_times = Vec::with_capacity(samples_per_class);
+
+    for i in 0..samples_per_class {
+        if i % 2 == 0 {
+            let t0 = Instant::now();
+            let res = std::hint::black_box(sub_mod_p_ct(
+                std::hint::black_box(&one),
+                std::hint::black_box(&p_m1),
+                std::hint::black_box(&ctx.p),
+            ));
+            let _ = std::hint::black_box(res);
+            vac_times.push(t0.elapsed().as_nanos() as f64);
+
+            let t1 = Instant::now();
+            let res2 = std::hint::black_box(sub_mod_p_ct(
+                std::hint::black_box(&p_m1),
+                std::hint::black_box(&one),
+                std::hint::black_box(&ctx.p),
+            ));
+            let _ = std::hint::black_box(res2);
+            norm_times.push(t1.elapsed().as_nanos() as f64);
+        } else {
+            let t1 = Instant::now();
+            let res2 = std::hint::black_box(sub_mod_p_ct(
+                std::hint::black_box(&p_m1),
+                std::hint::black_box(&one),
+                std::hint::black_box(&ctx.p),
+            ));
+            let _ = std::hint::black_box(res2);
+            norm_times.push(t1.elapsed().as_nanos() as f64);
+
+            let t0 = Instant::now();
+            let res = std::hint::black_box(sub_mod_p_ct(
+                std::hint::black_box(&one),
+                std::hint::black_box(&p_m1),
+                std::hint::black_box(&ctx.p),
+            ));
+            let _ = std::hint::black_box(res);
+            vac_times.push(t0.elapsed().as_nanos() as f64);
+        }
+    }
+
+    let (mean_v, var_v) = mean_and_var(&vac_times);
+    let (mean_n, var_n) = mean_and_var(&norm_times);
+    let n = samples_per_class as f64;
+    let denom = ((var_v / n) + (var_n / n)).sqrt();
+    let t_statistic = if denom > 1e-12 {
+        (mean_v - mean_n) / denom
+    } else {
+        0.0
+    };
+
+    WelchTimingMetrics {
+        samples_per_class,
+        mean_vacuum_ns: mean_v,
+        mean_normal_ns: mean_n,
+        t_statistic,
+        constant_time_ok: t_statistic.abs() < 4.5,
+    }
+}
+
+fn mean_and_var(samples: &[f64]) -> (f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let n = samples.len() as f64;
+    let mean = samples.iter().sum::<f64>() / n;
+    if samples.len() < 2 {
+        return (mean, 0.0);
+    }
+    let var = samples.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1.0);
+    (mean, var)
 }

@@ -1,13 +1,24 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
-import { RUST_CRATE_FILES, buildTermuxBundleScript } from '../engine/rustSourceBundle';
+import {
+  C_AND_GO_FILES,
+  RUST_CRATE_FILES,
+  buildTermuxBundleScript,
+} from '../engine/rustSourceBundle';
 
 export const RustCrateViewer: React.FC = () => {
-  const [selectedPath, setSelectedPath] = useState<string>(RUST_CRATE_FILES[1].path);
+  const [bundleTab, setBundleTab] = useState<'c_go' | 'rust'>('c_go');
+  const fileList = bundleTab === 'c_go' ? C_AND_GO_FILES : RUST_CRATE_FILES;
+  const [selectedPath, setSelectedPath] = useState<string>(C_AND_GO_FILES[0].path);
   const [copied, setCopied] = useState(false);
 
-  const activeFile =
-    RUST_CRATE_FILES.find((f) => f.path === selectedPath) ?? RUST_CRATE_FILES[0];
+  const activeFile = fileList.find((f) => f.path === selectedPath) ?? fileList[0];
+
+  const handleSwitchBundle = (next: 'c_go' | 'rust') => {
+    setBundleTab(next);
+    const list = next === 'c_go' ? C_AND_GO_FILES : RUST_CRATE_FILES;
+    setSelectedPath(list[0].path);
+  };
 
   const handleCopy = async () => {
     try {
@@ -37,14 +48,34 @@ export const RustCrateViewer: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 border-b border-slate-200 bg-slate-50/70">
         <div>
           <h3 className="text-sm font-semibold text-slate-900">
-            Natiivi Termux / ARM64 Rust-ydinprojekti (rsa2048_engine)
+            Natiivit lähdekoodit: C-binääri, Go-orkestraattori &amp; Rust-ydin
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Nolla ulkoista crate-riippuvuutta · Käännettävissä suoraan komennolla cargo build --release
+            Nolla ulkoista riippuvuutta · Valmiit kääntöpohjat GCC/Clang-, Go- ja Cargo-ympäristöihin
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+            <button
+              type="button"
+              onClick={() => handleSwitchBundle('c_go')}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                bundleTab === 'c_go' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              C &amp; Go ({C_AND_GO_FILES.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchBundle('rust')}
+              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                bundleTab === 'rust' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Rust ({RUST_CRATE_FILES.length})
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleCopy}
@@ -59,14 +90,14 @@ export const RustCrateViewer: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Lataa Termux-skripti (.sh)</span>
+            <span>Lataa asennuspaketti (.sh)</span>
           </button>
         </div>
       </div>
 
       {/* Tiedostovälilehdet */}
       <div className="flex items-center gap-1 px-3 py-2 border-b border-slate-200 overflow-x-auto bg-white">
-        {RUST_CRATE_FILES.map((file) => (
+        {fileList.map((file) => (
           <button
             key={file.path}
             type="button"

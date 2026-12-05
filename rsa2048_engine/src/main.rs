@@ -20,6 +20,7 @@ ASETUKSET:
   --iterations <N>                   Soak-toistojen määrä (oletus: 25)
   --fault <none|m1|m2>               1 bitin virheinjektion kohdehaara (oletus: m1)
   --fault-bit <0..1023>              Käännettävä bitti-indeksi (oletus: 0)
+  --blinding                         Aktivoi RSA-sokaistus (c' = c*r^e mod n)
   --format <text|json>               Raportin tulostusmuoto (oletus: text)
   --c <HEX>                          Korvaa syötelohko c omalla 256-tavuisella HEX-syötteellä
   --n <HEX> --e <HEX> --d <HEX>      Omat pääkehän parametrit (HEX)
@@ -59,6 +60,7 @@ fn main() {
     let mut iterations: usize = 25;
     let mut fault_target = FaultTarget::BranchM1;
     let mut fault_bit: usize = 0;
+    let mut enable_blinding = false;
     let mut format = "text".to_string();
 
     let mut custom_c: Option<String> = None;
@@ -130,6 +132,10 @@ fn main() {
                     process::exit(2);
                 });
                 i += 2;
+            }
+            "--blinding" => {
+                enable_blinding = true;
+                i += 1;
             }
             "--format" => {
                 format = next_val(i).to_lowercase();
@@ -225,6 +231,7 @@ fn main() {
         iterations,
         fault_target,
         fault_bit,
+        enable_blinding,
     };
 
     match run_verification(&raw, expected_m_opt, &cfg) {
